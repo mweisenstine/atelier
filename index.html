@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Atelier — A Studio for Strategic Leadership</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300;1,400;1,500&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,300;1,6..72,400&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="src/atelier.css">
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script src="src/articles.js"></script>
+<script type="text/babel" src="src/common.jsx"></script>
+<script type="text/babel" src="src/dashboard.jsx"></script>
+<script type="text/babel" src="src/reader.jsx"></script>
+<script type="text/babel" src="src/tutor.jsx"></script>
+<script type="text/babel" src="src/views.jsx"></script>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useMemo } = React;
+
+const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "theme": "soft-luxe",
+  "size": "regular",
+  "ai": "woven",
+  "voice": "mentor"
+}/*EDITMODE-END*/;
+
+function App() {
+  const [view, setView] = useStored('atelier:view', 'dash');
+  const [articleId, setArticleId] = useStored('atelier:articleId', 'both-and');
+  const [tutorArticleId, setTutorArticleId] = useStored('atelier:tutorArticleId', 'both-and');
+  const [progress, setProgress] = useStored('atelier:progress', { 'both-and': 0.62, 'genai': 0.34 });
+  const [journal, setJournal] = useStored('atelier:journal', window.JOURNAL_SEED || []);
+  const [messagesByArticle, setMessagesByArticle] = useStored('atelier:messages', {});
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerSelection, setDrawerSelection] = useState(null);
+  const [tutorPrefill, setTutorPrefill] = useState(null);
+  const [tweaksOpen, setTweaksOpen] = useState(false);
+  const [tweaks, setTweaks] = useStored('atelier:tweaks', TWEAK_DEFAULTS);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Apply theme
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', tweaks.theme);
+  }, [tweaks.theme]);
+
+  // Tweaks integration with host
+  useEffect(() => {
+    const onMsg = (e) => {
+      if (e.data?.type === '__activate_edit_mode') setTweaksOpen(true);
+      if (e.data?.type === '__deactivate_edit_mode') setTweaksOpen(false);
+    };
+    window.addEventListener('message', onMsg);
+    window.parent.postMessage({ type: '__edit_mode_available' }, '*');
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  useEffect(() => {
+    window.parent.postMessage({ type: '__edit_mode_set_keys', edits: tweaks }, '*');
+  }, [tweaks]);
+
+  // scroll to top on view/article change
+  useEffect(() => {
+    document.querySelector('.app-main')?.scrollTo(0, 0);
+  }, [view, articleId]);
+
+  // Handlers
+  const goToArticle = (id) => { setArticleId(id); setView('reader'); };
+  const goToTutor = (aid) => { if (aid) setTutorArticleId(aid); setView('tutor'); };
+  const goToJournal = () => setView('journal');
+  const goToFlashcards = () => setView('flashcards');
+  const goToLibrary = () => setView('library');
+
+  const askAI = (text, forArticleId) => {
+    // Inline drawer for quick asks from the reader
+    setDrawerSelection({ text, articleId: forArticleId });
+    setDrawerOpen(true);
+  };
+
+  const jumpToFullTutor = () => {
+    if (drawerSelection) {
+      setTutorArticleId(drawerSelection.articleId);
+      setTutorPrefill(`About this passage: "${drawerSelection.text}"\n\nHelp me think through this.`);
+    }
+    setDrawerOpen(false);
+    setView('tutor');
+  };
+
+  // Crumbs
+  const crumbsByView = {
+    dash: ['Atelier', 'Today'],
+    library: ['Atelier', 'Library'],
+    reader: ['Atelier', 'Library', window.ARTICLES.find(a => a.id === articleId)?.tag || 'Essay'],
+    tutor: ['Atelier', 'AI Tutor'],
+    journal: ['Atelier', 'Journal'],
+    flashcards: ['Atelier', 'Flashcards'],
+    bookmarks: ['Atelier', 'Bookmarks'],
+  };
+
+  const totalArticles = window.ARTICLES.length;
+  const completedArticles = Object.values(progress).filter(p => p > 0.9).length;
+
+  const saveJournal = (entry) => {
+    setJournal([{ id: `j${Date.now()}`, ...entry, tag: window.ARTICLES.find(a=>a.id===entry.articleId)?.tag }, ...journal]);
+  };
+
+  return (
+    <div className="app" data-size={tweaks.size}>
+      <Sidebar
+        view={view}
+        setView={setView}
+        total={totalArticles}
+        mobileOpen={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+      />
+
+      <main className="app-main">
+        <TopBar crumbs={crumbsByView[view]} onMenu={() => setMobileMenuOpen(true)} />
+
+        <div className="app-content">
+          {view === 'dash' && (
+            <Dashboard
+              goToArticle={goToArticle}
+              goToTutor={goToTutor}
+              goToJournal={goToJournal}
+              goToFlashcards={goToFlashcards}
+              progress={progress}
+              setProgress={setProgress}
+            />
+          )}
+          {view === 'library' && (
+            <Library goToArticle={goToArticle} progress={progress} />
+          )}
+          {view === 'reader' && (
+            <Reader
+              articleId={articleId}
+              goBack={() => setView('library')}
+              onAskAI={askAI}
+              tweaks={tweaks}
+              progress={progress}
+              setProgress={setProgress}
+              onSaveJournal={saveJournal}
+            />
+          )}
+          {view === 'tutor' && (
+            <Tutor
+              selectedArticleId={tutorArticleId}
+              setSelectedArticleId={setTutorArticleId}
+              messagesByArticle={messagesByArticle}
+              setMessagesByArticle={setMessagesByArticle}
+              prefill={tutorPrefill}
+              setPrefill={setTutorPrefill}
+              tweaks={tweaks}
+            />
+          )}
+          {view === 'journal' && (
+            <Journal entries={journal} setEntries={setJournal} />
+          )}
+          {view === 'flashcards' && (
+            <Flashcards />
+          )}
+          {view === 'bookmarks' && (
+            <div style={{ padding: '80px 0', textAlign: 'center' }}>
+              <div className="kicker">Bookmarks</div>
+              <div style={{ fontFamily: 'var(--font-display)', fontStyle: 'italic', fontSize: 42, color: 'var(--ink-mute)', marginTop: 20 }}>
+                Your saved passages live here.
+              </div>
+              <p style={{ fontFamily: 'var(--font-serif)', color: 'var(--ink-soft)', marginTop: 12 }}>
+                Highlight any line in an essay to save it for later.
+              </p>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* Inline Ask-AI drawer */}
+      {drawerOpen && (
+        <>
+          <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />
+          <AskDrawer
+            selection={drawerSelection}
+            onClose={() => setDrawerOpen(false)}
+            onJumpToTutor={jumpToFullTutor}
+            tweaks={tweaks}
+          />
+        </>
+      )}
+
+      {/* Tweaks panel */}
+      {tweaksOpen && (
+        <TweaksPanel tweaks={tweaks} setTweaks={setTweaks} onClose={() => setTweaksOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+function AskDrawer({ selection, onClose, onJumpToTutor, tweaks }) {
+  const [input, setInput] = useState('');
+  const [messages, setMessages] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const bodyRef = useRef(null);
+  const article = window.ARTICLES.find(a => a.id === selection?.articleId);
+
+  useEffect(() => { bodyRef.current?.scrollTo(0, bodyRef.current.scrollHeight); }, [messages.length, busy]);
+
+  const suggested = [
+    'Explain this passage in plain language.',
+    'What would a critic of this view say?',
+    'How could I apply this to my own team?',
+  ];
+
+  async function ask(q) {
+    const question = (q ?? input).trim();
+    if (!question || busy) return;
+    setInput('');
+    const next = [...messages, { role: 'user', body: question }];
+    setMessages(next);
+    setBusy(true);
+    try {
+      const reply = await window.claude.complete({
+        messages: [{ role: 'user', content:
+`You are Ollie, a warm editorial mentor for a Wharton-style strategic leadership program. The student has highlighted this passage from "${article?.title}" by ${article?.authors}:
+
+"${selection?.text}"
+
+Article summary: ${article?.summary}
+
+Respond in 2-3 short paragraphs. Be precise and literary, not emoji-laden. Connect back to the passage. End with a question the student can sit with.
+
+Question: ${question}` }],
+      });
+      setMessages([...next, { role: 'ai', body: reply.trim() }]);
+    } catch (e) {
+      setMessages([...next, { role: 'ai', body: 'Let me gather my thoughts. In the meantime — what drew you to this line?' }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="drawer">
+      <div className="drawer-hdr">
+        <div style={{ flex: 1 }}>
+          <div className="drawer-hdr-sub">Ollie · On this passage</div>
+          <div className="drawer-hdr-title">Care to <em>dwell</em> on this?</div>
+        </div>
+        <button className="drawer-close" onClick={onClose}>×</button>
+      </div>
+
+      <div className="drawer-body" ref={bodyRef}>
+        <div className="drawer-selection">
+          <div className="mark">Highlighted</div>
+          "{selection?.text}"
+        </div>
+
+        {messages.length === 0 && (
+          <>
+            <div className="drawer-suggested-label">Try asking</div>
+            <div className="drawer-suggested">
+              {suggested.map((s, i) => (
+                <button key={i} className="drawer-suggested-item" onClick={() => ask(s)}>{s}</button>
+              ))}
+            </div>
+            <div style={{ marginTop: 24, paddingTop: 20, borderTop: '1px solid var(--rule)', textAlign: 'center' }}>
+              <button className="btn btn-ghost btn-sm" onClick={onJumpToTutor}>
+                Open full conversation with Ollie →
+              </button>
+            </div>
+          </>
+        )}
+
+        {messages.map((m, i) => (
+          <div key={i} className={`chat-msg ${m.role}`} style={{ marginBottom: 16 }}>
+            <div className="chat-msg-role">{m.role === 'user' ? 'You' : 'Ollie'}</div>
+            <div className="chat-msg-body" style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>
+          </div>
+        ))}
+        {busy && (
+          <div className="chat-msg ai">
+            <div className="chat-msg-role">Ollie</div>
+            <div className="chat-msg-body"><div className="thinking"><span/><span/><span/></div></div>
+          </div>
+        )}
+      </div>
+
+      <div className="drawer-composer">
+        <input
+          className="drawer-input"
+          placeholder="Ask Ollie…"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && ask()}
+          disabled={busy}
+        />
+        <button className="drawer-send" onClick={() => ask()} disabled={!input.trim() || busy}>→</button>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
